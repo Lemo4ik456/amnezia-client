@@ -108,15 +108,15 @@ jobs:
       - name: 'Upload Windows MSI'
         uses: actions/upload-artifact@v4
         with:
-          name: windows-msi
-          path: deploy/build/AmneziaVPN_*_windows_x64.msi
+          name: LemonVpn-windows-msi
+          path: deploy/build/LemonVpn_*_windows_x64.msi
           retention-days: 7
 
       - name: 'Upload Windows EXE'
         uses: actions/upload-artifact@v4
         with:
-          name: windows-exe
-          path: deploy/build/AmneziaVPN_*_windows_x64.exe
+          name: LemonVpn-windows-exe
+          path: deploy/build/LemonVpn_*_windows_x64.exe
           retention-days: 7
 
   build-android:
@@ -246,11 +246,11 @@ jobs:
             echo "QT_ANDROID_KEYSTORE_STORE_PASS=$KEY_PASS" >> "$GITHUB_ENV"
           else
             keytool -genkeypair -v -keystore android.keystore \
-              -alias amnezia-dev -keyalg RSA -keysize 2048 -validity 3650 \
-              -storepass amnezia-dev-pass -keypass amnezia-dev-pass \
-              -dname "CN=AmneziaFork, OU=Dev, O=Personal, L=Local, ST=Local, C=US"
-            echo "QT_ANDROID_KEYSTORE_ALIAS=amnezia-dev" >> "$GITHUB_ENV"
-            echo "QT_ANDROID_KEYSTORE_STORE_PASS=amnezia-dev-pass" >> "$GITHUB_ENV"
+              -alias lemonvpn-dev -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass lemonvpn-dev-pass -keypass lemonvpn-dev-pass \
+              -dname "CN=LemonVpn, OU=Dev, O=LemonVpn, L=Local, ST=Local, C=US"
+            echo "QT_ANDROID_KEYSTORE_ALIAS=lemonvpn-dev" >> "$GITHUB_ENV"
+            echo "QT_ANDROID_KEYSTORE_STORE_PASS=lemonvpn-dev-pass" >> "$GITHUB_ENV"
           fi
 
       - name: 'Build Android APK'
@@ -263,13 +263,16 @@ jobs:
           rm -rf "$OUT" && mkdir -p "$OUT"
           deploy/build.sh -t android --abi "${TARGET_ABI}" --sign
           VERSION=$(grep CMAKE_PROJECT_VERSION:STATIC deploy/build/CMakeCache.txt | cut -d= -f2)
-          cp deploy/build/client/android-build/AmneziaVPN.apk \
-             "$OUT/AmneziaVPN_${VERSION}_android_${TARGET_ABI}.apk"
+          APK=$(find deploy/build/client/android-build -maxdepth 1 -name "*.apk" | head -n 1)
+          if [[ -z "$APK" ]]; then
+            APK=$(find deploy/build/client/android-build/build/outputs/apk/oss/release -name "*-release.apk" | head -n 1)
+          fi
+          cp "$APK" "$OUT/LemonVpn_${VERSION}_android_${TARGET_ABI}.apk"
           ls -lh "$OUT"
 
       - name: 'Upload Android APK'
         uses: actions/upload-artifact@v4
         with:
-          name: android-apk-${{ env.TARGET_ABI }}
+          name: LemonVpn-android-apk-${{ env.TARGET_ABI }}
           path: deploy/artifacts/*.apk
           retention-days: 7

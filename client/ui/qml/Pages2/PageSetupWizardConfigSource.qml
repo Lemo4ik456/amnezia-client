@@ -122,6 +122,8 @@ PageType {
                 Layout.rightMargin: 16
                 Layout.leftMargin: 16
 
+                visible: !HideAmneziaServices
+
                 text: qsTr("VPN by Amnezia")
                 subtitle: qsTr("The easiest way to connect to the VPN")
 

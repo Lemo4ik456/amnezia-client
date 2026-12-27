@@ -145,7 +145,12 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
     IpcClient::withInterface([&](QSharedPointer<IpcInterfaceReplica> iface) {
         switch (state) {
             case Vpn::ConnectionState::Connected: {
-                iface->resetIpStack();
+                if (!ContainerUtils::isAwgContainer(container)
+                    && container != DockerContainer::WireGuard
+                    && container != DockerContainer::Xray
+                    && container != DockerContainer::Ipsec) {
+                    iface->resetIpStack();
+                }
 
                 watchIpcBoolReply(this, iface->flushDns(),
                                   "VpnConnection::onConnectionStateChanged: Successfully flushed DNS",

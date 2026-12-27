@@ -1,5 +1,5 @@
-sc stop AmneziaWGTunnel$AmneziaVPN
-sc delete AmneziaWGTunnel$AmneziaVPN
-taskkill /IM "AmneziaVPN-service.exe" /F
-taskkill /IM "AmneziaVPN.exe" /F
+sc stop AmneziaWGTunnel$LemonVpn
+sc delete AmneziaWGTunnel$LemonVpn
+taskkill /IM "LemonVpn-service.exe" /F
+taskkill /IM "LemonVpn.exe" /F
 exit /b 0

@@ -92,7 +92,7 @@ PageType {
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
 
-                visible: ServersUiController.hasServersFromGatewayApi
+                visible: !HideAmneziaServices && ServersUiController.hasServersFromGatewayApi
 
                 text: qsTr("News & Notifications")
                 icon.source: "qrc:/images/controls/news.svg"
@@ -123,7 +123,7 @@ PageType {
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
 
-                text: qsTr("About AmneziaVPN")
+                text: HideAmneziaServices ? AppDisplayName : qsTr("About AmneziaVPN")
                 icon.source: "qrc:/images/controls/amnezia.svg"
                 trailingIconSource: "qrc:/images/controls/chevron-right.svg"
 

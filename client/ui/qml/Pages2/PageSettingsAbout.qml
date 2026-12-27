@@ -66,7 +66,7 @@ PageType {
                 Layout.rightMargin: 16
 
                 horizontalAlignment: Text.AlignHCenter
-                text: qsTr("Support Amnezia")
+                text: HideAmneziaServices ? AppDisplayName : qsTr("Support Amnezia")
             }
 
             BodyTextType {

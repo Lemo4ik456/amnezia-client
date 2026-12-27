@@ -21,6 +21,15 @@ project(${PROJECT} VERSION ${AMNEZIAVPN_VERSION}
 )
 
 option(AMNEZIA_BUILD_TESTS "Build test executables" OFF)
+option(AMNEZIA_ENABLE_LTO "Enable interprocedural optimization (LTO) for Release builds" ON)
+
+if(AMNEZIA_ENABLE_LTO AND NOT ANDROID AND NOT IOS)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _ipo_supported OUTPUT _ipo_error)
+    if(_ipo_supported)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    endif()
+endif()
 
 # trigger conan to kick off `conan install` globally
 find_package(OpenSSL REQUIRED)

@@ -146,6 +146,8 @@ void AmneziaApplication::init()
         Qt::QueuedConnection);
 
     m_engine->rootContext()->setContextProperty("Debug", &Logger::Instance());
+    m_engine->rootContext()->setContextProperty("AppDisplayName", QStringLiteral(APPLICATION_NAME));
+    m_engine->rootContext()->setContextProperty("HideAmneziaServices", static_cast<bool>(CLIENT_HIDE_AMNEZIA_SERVICES));
 
 #ifdef MACOS_NE
     m_engine->rootContext()->setContextProperty("IsMacOsNeBuild", true);
