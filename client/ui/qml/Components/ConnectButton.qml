@@ -105,6 +105,7 @@ Button {
                 anchors.margins: -d.glowMargin
 
                 preferredRendererType: Shape.CurveRenderer
+                visible: !(root.connected && !root.inProgress)
 
                 ShapePath {
                     fillColor: AmneziaStyle.color.transparent
@@ -119,6 +120,112 @@ Button {
                         radiusY: d.ringRadius
                         startAngle: 100
                         sweepAngle: root.inProgress ? 160 : 360
+                    }
+                }
+            }
+
+            Shape {
+                id: prideRingSource
+
+                anchors.fill: parent
+                anchors.margins: -d.glowMargin
+
+                preferredRendererType: Shape.CurveRenderer
+                visible: root.connected && !root.inProgress
+
+                ShapePath {
+                    fillColor: AmneziaStyle.color.transparent
+                    strokeColor: AmneziaStyle.color.prideRed
+                    strokeWidth: 3
+                    capStyle: ShapePath.RoundCap
+
+                    PathAngleArc {
+                        centerX: prideRingSource.width / 2
+                        centerY: prideRingSource.height / 2
+                        radiusX: d.ringRadius
+                        radiusY: d.ringRadius
+                        startAngle: 0
+                        sweepAngle: 62
+                    }
+                }
+
+                ShapePath {
+                    fillColor: AmneziaStyle.color.transparent
+                    strokeColor: AmneziaStyle.color.prideOrange
+                    strokeWidth: 3
+                    capStyle: ShapePath.RoundCap
+
+                    PathAngleArc {
+                        centerX: prideRingSource.width / 2
+                        centerY: prideRingSource.height / 2
+                        radiusX: d.ringRadius
+                        radiusY: d.ringRadius
+                        startAngle: 60
+                        sweepAngle: 62
+                    }
+                }
+
+                ShapePath {
+                    fillColor: AmneziaStyle.color.transparent
+                    strokeColor: AmneziaStyle.color.prideYellow
+                    strokeWidth: 3
+                    capStyle: ShapePath.RoundCap
+
+                    PathAngleArc {
+                        centerX: prideRingSource.width / 2
+                        centerY: prideRingSource.height / 2
+                        radiusX: d.ringRadius
+                        radiusY: d.ringRadius
+                        startAngle: 120
+                        sweepAngle: 62
+                    }
+                }
+
+                ShapePath {
+                    fillColor: AmneziaStyle.color.transparent
+                    strokeColor: AmneziaStyle.color.prideGreen
+                    strokeWidth: 3
+                    capStyle: ShapePath.RoundCap
+
+                    PathAngleArc {
+                        centerX: prideRingSource.width / 2
+                        centerY: prideRingSource.height / 2
+                        radiusX: d.ringRadius
+                        radiusY: d.ringRadius
+                        startAngle: 180
+                        sweepAngle: 62
+                    }
+                }
+
+                ShapePath {
+                    fillColor: AmneziaStyle.color.transparent
+                    strokeColor: AmneziaStyle.color.prideBlue
+                    strokeWidth: 3
+                    capStyle: ShapePath.RoundCap
+
+                    PathAngleArc {
+                        centerX: prideRingSource.width / 2
+                        centerY: prideRingSource.height / 2
+                        radiusX: d.ringRadius
+                        radiusY: d.ringRadius
+                        startAngle: 240
+                        sweepAngle: 62
+                    }
+                }
+
+                ShapePath {
+                    fillColor: AmneziaStyle.color.transparent
+                    strokeColor: AmneziaStyle.color.prideViolet
+                    strokeWidth: 3
+                    capStyle: ShapePath.RoundCap
+
+                    PathAngleArc {
+                        centerX: prideRingSource.width / 2
+                        centerY: prideRingSource.height / 2
+                        radiusX: d.ringRadius
+                        radiusY: d.ringRadius
+                        startAngle: 300
+                        sweepAngle: 62
                     }
                 }
             }
