@@ -6,6 +6,7 @@
 #include <QHostInfo>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QSharedPointer>
 #include <QString>
 #include <QStringList>
@@ -36,6 +37,28 @@
 
 using namespace ProtocolUtils;
 
+#ifdef AMNEZIA_DESKTOP
+namespace {
+void watchIpcBoolReply(QObject *context, QRemoteObjectPendingReply<bool> reply,
+                       const char *successLog, const char *failureLog)
+{
+    auto *watcher = new QRemoteObjectPendingCallWatcher(reply, context);
+    QObject::connect(watcher, &QRemoteObjectPendingCallWatcher::finished, context,
+                     [successLog, failureLog](QRemoteObjectPendingCallWatcher *call) {
+                         if (call->error() == QRemoteObjectPendingCall::NoError
+                             && call->returnValue().toBool()) {
+                             if (successLog) {
+                                 qDebug() << successLog;
+                             }
+                         } else if (failureLog) {
+                             qWarning() << failureLog;
+                         }
+                         call->deleteLater();
+                     });
+}
+}
+#endif
+
 VpnConnection::VpnConnection(SecureServersRepository* serversRepository, SecureAppSettingsRepository* appSettingsRepository, QObject *parent)
     : QObject(parent),
       m_serversRepository(serversRepository),
@@ -62,12 +85,10 @@ void VpnConnection::onBytesChanged(quint64 receivedBytes, quint64 sentBytes)
 void VpnConnection::onKillSwitchModeChanged(bool enabled)
 {
 #ifdef AMNEZIA_DESKTOP
-    IpcClient::withInterface([enabled](QSharedPointer<IpcInterfaceReplica> iface){
-        QRemoteObjectPendingReply<bool> reply = iface->refreshKillSwitch(enabled);
-        if (reply.waitForFinished() && reply.returnValue())
-            qDebug() << "VpnConnection::onKillSwitchModeChanged: Killswitch refreshed";
-        else
-            qWarning() << "VpnConnection::onKillSwitchModeChanged: Failed to execute remote refreshKillSwitch call";
+    IpcClient::withInterface([this, enabled](QSharedPointer<IpcInterfaceReplica> iface) {
+        watchIpcBoolReply(this, iface->refreshKillSwitch(enabled),
+                          "VpnConnection::onKillSwitchModeChanged: Killswitch refreshed",
+                          "VpnConnection::onKillSwitchModeChanged: Failed to execute remote refreshKillSwitch call");
     });
 #endif
 }
@@ -126,11 +147,9 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
             case Vpn::ConnectionState::Connected: {
                 iface->resetIpStack();
 
-                auto flushDns = iface->flushDns();
-                if (flushDns.waitForFinished() && flushDns.returnValue())
-                    qDebug() << "VpnConnection::onConnectionStateChanged: Successfully flushed DNS";
-                else
-                    qWarning() << "VpnConnection::onConnectionStateChanged: Failed to flush DNS";
+                watchIpcBoolReply(this, iface->flushDns(),
+                                  "VpnConnection::onConnectionStateChanged: Successfully flushed DNS",
+                                  "VpnConnection::onConnectionStateChanged: Failed to flush DNS");
 
                 if (!ContainerUtils::isAwgContainer(container) && container != DockerContainer::WireGuard) {
                     QString dns1 = m_vpnConfiguration.value(configKey::dns1).toString();
@@ -165,17 +184,13 @@ void VpnConnection::onConnectionStateChanged(Vpn::ConnectionState state)
             } break;
             case Vpn::ConnectionState::Disconnected:
             case Vpn::ConnectionState::Error: {
-                auto flushDns = iface->flushDns();
-                if (flushDns.waitForFinished() && flushDns.returnValue())
-                    qDebug() << "VpnConnection::onConnectionStateChanged: Successfully flushed DNS";
-                else
-                    qWarning() << "VpnConnection::onConnectionStateChanged: Failed to flush DNS";
+                watchIpcBoolReply(this, iface->flushDns(),
+                                  "VpnConnection::onConnectionStateChanged: Successfully flushed DNS",
+                                  "VpnConnection::onConnectionStateChanged: Failed to flush DNS");
 
-                auto clearSavedRoutes = iface->clearSavedRoutes();
-                if (clearSavedRoutes.waitForFinished() && clearSavedRoutes.returnValue())
-                    qDebug() << "VpnConnection::onConnectionStateChanged: Successfully cleared saved routes";
-                else
-                    qWarning() << "VpnConnection::onConnectionStateChanged: Failed to clear saved routes";
+                watchIpcBoolReply(this, iface->clearSavedRoutes(),
+                                  "VpnConnection::onConnectionStateChanged: Successfully cleared saved routes",
+                                  "VpnConnection::onConnectionStateChanged: Failed to clear saved routes");
             } break;
             default:
                 break;
@@ -231,16 +246,19 @@ void VpnConnection::addSitesRoutes(const QString &gw, amnezia::RouteMode mode)
     }
     ips.removeDuplicates();
 
-    IpcClient::withInterface([&](QSharedPointer<IpcInterfaceReplica> iface) {
-        iface->routeAddList(gw, ips);
-    });
+    if (!ips.isEmpty()) {
+        IpcClient::withInterface([&](QSharedPointer<IpcInterfaceReplica> iface) {
+            iface->routeAddList(gw, ips);
+        });
+    }
 
+    auto existingIps = QSharedPointer<QSet<QString>>::create(ips.cbegin(), ips.cend());
     auto remainingLookups = QSharedPointer<int>::create(sites.size());
     auto needFlush = QSharedPointer<bool>::create(false);
 
     // re-resolve domains
     for (const QString &site : sites) {
-        const auto &cbResolv = [this, site, gw, mode, ips, remainingLookups, needFlush](const QHostInfo &hostInfo) {
+        const auto &cbResolv = [this, site, gw, mode, existingIps, remainingLookups, needFlush](const QHostInfo &hostInfo) {
             QStringList resolvedIps;
             for (const QHostAddress &addr : hostInfo.addresses()) {
                 if (addr.protocol() == QAbstractSocket::NetworkLayerProtocol::IPv4Protocol) {
@@ -252,15 +270,16 @@ void VpnConnection::addSitesRoutes(const QString &gw, amnezia::RouteMode mode)
 
             QStringList newIps;
             for (const QString &ip : resolvedIps) {
-                if (!ips.contains(ip)) {
-                    IpcClient::withInterface([gw, ip](QSharedPointer<IpcInterfaceReplica> iface) {
-                        iface->routeAddList(gw, QStringList() << ip);
-                    });
+                if (!existingIps->contains(ip)) {
+                    existingIps->insert(ip);
                     newIps.append(ip);
                 }
             }
 
             if (!newIps.isEmpty()) {
+                IpcClient::withInterface([gw, newIps](QSharedPointer<IpcInterfaceReplica> iface) {
+                    iface->routeAddList(gw, newIps);
+                });
                 m_appSettingsRepository->addVpnSite(mode, site, newIps);
                 *needFlush = true;
             }
@@ -274,16 +293,8 @@ void VpnConnection::addSitesRoutes(const QString &gw, amnezia::RouteMode mode)
             // Async flush: never waitForFinished() here — that re-enters the event loop and
             // can re-enter this QHostInfo callback until the stack overflows (0xc00000fd).
             IpcClient::withInterface([this](QSharedPointer<IpcInterfaceReplica> iface) {
-                QRemoteObjectPendingReply<bool> reply = iface->flushDns();
-                auto *watcher = new QRemoteObjectPendingCallWatcher(reply, this);
-                QObject::connect(watcher, &QRemoteObjectPendingCallWatcher::finished, this,
-                        [](QRemoteObjectPendingCallWatcher *call) {
-                            if (call->error() != QRemoteObjectPendingCall::NoError
-                                || !call->returnValue().toBool()) {
-                                qWarning() << "VpnConnection::addSitesRoutes: Failed to flush DNS";
-                            }
-                            call->deleteLater();
-                        });
+                watchIpcBoolReply(this, iface->flushDns(), nullptr,
+                                  "VpnConnection::addSitesRoutes: Failed to flush DNS");
             });
         };
         QHostInfo::lookupHost(site, this, cbResolv);

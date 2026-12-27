@@ -5,9 +5,36 @@
 #include <tchar.h>
 
 #include <QProcess>
+#include <QScopeGuard>
 #include <QtConcurrent>
 
 #include <core/utils/networkUtilities.h>
+
+namespace {
+bool parseIpv4Address(const QString &ip, ULONG &outAddr)
+{
+    in_addr addr {};
+    if (inet_pton(AF_INET, ip.toLatin1().constData(), &addr) != 1) {
+        return false;
+    }
+    outAddr = addr.S_un.S_addr;
+    return true;
+}
+
+using DnsFlushResolverCacheFn = BOOL(WINAPI *)();
+
+DnsFlushResolverCacheFn resolveDnsFlushFn()
+{
+    static DnsFlushResolverCacheFn fn = []() -> DnsFlushResolverCacheFn {
+        HMODULE mod = LoadLibraryW(L"dnsapi.dll");
+        if (!mod) {
+            return nullptr;
+        }
+        return reinterpret_cast<DnsFlushResolverCacheFn>(GetProcAddress(mod, "DnsFlushResolverCache"));
+    }();
+    return fn;
+}
+}
 
 LONG (NTAPI * NtSuspendProcess)(HANDLE ProcessHandle) = NULL;
 LONG (NTAPI * NtResumeProcess)(HANDLE ProcessHandle)  = NULL;
@@ -16,16 +43,20 @@ LONG (NTAPI * NtResumeProcess)(HANDLE ProcessHandle)  = NULL;
 
 QList<QString> RouterWin::kIpv6Subnets = { "fc00::/7", "2000::/4", "3000::/4" };
 
+RouterWin::RouterWin()
+{
+    m_dnsUtil = new DnsUtilsWindows(this);
+    if (!InitNtFunctions()) {
+        qDebug() << "RouterWin: failed to InitNtFunctions";
+    }
+    if (!EnableDebugPrivilege()) {
+        qDebug() << "RouterWin: failed to EnableDebugPrivilege";
+    }
+}
+
 RouterWin &RouterWin::Instance()
 {
     static RouterWin s;
-    BOOL ok;
-    ok = s.InitNtFunctions();
-    if (!ok) qDebug() << "RouterWin::Instance failed to InitNtFunctions";
-
-    ok = s.EnableDebugPrivilege();
-    if (!ok) qDebug() << "RouterWin::Instance failed to EnableDebugPrivilege";
-
     return s;
 }
 
@@ -44,58 +75,34 @@ int RouterWin::routeAddList(const QString &gw, const QStringList &ips)
         return 0;
     }
 
-    PMIB_IPFORWARDTABLE pIpForwardTable = NULL;
-    DWORD dwSize = 0;
-    BOOL bOrder = FALSE;
-    DWORD dwStatus = 0;
-
-
-    // Find out how big our buffer needs to be.
-    dwStatus = GetIpForwardTable(pIpForwardTable, &dwSize, bOrder);
-    if (dwStatus == ERROR_INSUFFICIENT_BUFFER) {
-        // Allocate the memory for the table
-        if (!(pIpForwardTable = (PMIB_IPFORWARDTABLE) malloc(dwSize))) {
-            qDebug() << "Malloc failed. Out of memory.";
-            return 0;
-        }
-        // Now get the table.
-        dwStatus = GetIpForwardTable(pIpForwardTable, &dwSize, bOrder);
-    }
-
-    if (dwStatus != ERROR_SUCCESS) {
-        qDebug() << "getIpForwardTable failed.";
-        if (pIpForwardTable)
-            free(pIpForwardTable);
+    ULONG dwGwAddr = 0;
+    if (!parseIpv4Address(gw, dwGwAddr)) {
+        qCritical().noquote() << "Trying to add invalid route, gw: " << gw;
         return 0;
     }
 
     int success_count = 0;
-    MIB_IPFORWARDROW ipfrow;
+    MIB_IPFORWARDROW ipfrow {};
 
     ipfrow.dwForwardPolicy = 0;
     ipfrow.dwForwardAge = INFINITE;
-
-    ipfrow.dwForwardNextHop = inet_addr(gw.toStdString().c_str());
+    ipfrow.dwForwardNextHop = dwGwAddr;
     ipfrow.dwForwardType = MIB_IPROUTE_TYPE_INDIRECT;	/* XXX - next hop != final dest */
     ipfrow.dwForwardProto = MIB_IPPROTO_NETMGMT;	/* XXX - MIB_PROTO_NETMGMT */
 
-    // Set iface for route
-    IPAddr dwGwAddr = inet_addr(gw.toStdString().c_str());
     if (GetBestInterface(dwGwAddr, &ipfrow.dwForwardIfIndex) != NO_ERROR) {
         qDebug() << "Router::routeAddList : GetBestInterface failed";
-        return false;
+        return 0;
     }
 
-    // Get TAP iface metric to set it for new routes
     MIB_IPINTERFACE_ROW tap_iface;
     InitializeIpInterfaceEntry(&tap_iface);
     tap_iface.InterfaceIndex = ipfrow.dwForwardIfIndex;
     tap_iface.Family = AF_INET;
-    dwStatus  = GetIpInterfaceEntry(&tap_iface);
-    if (dwStatus == NO_ERROR){
+    DWORD dwStatus = GetIpInterfaceEntry(&tap_iface);
+    if (dwStatus == NO_ERROR) {
         ipfrow.dwForwardMetric1 = tap_iface.Metric + 1;
-    }
-    else {
+    } else {
         qDebug() << "Router::routeAddList: failed GetIpInterfaceEntry(), Error:" << dwStatus;
         ipfrow.dwForwardMetric1 = 256;
     }
@@ -104,43 +111,32 @@ int RouterWin::routeAddList(const QString &gw, const QStringList &ips)
     ipfrow.dwForwardMetric4 = 0;
     ipfrow.dwForwardMetric5 = 0;
 
-    for (int i = 0; i < ips.size(); ++i) {
-        QString ipWithMask = ips.at(i);
-        QString ip = NetworkUtilities::ipAddressFromIpWithSubnet(ipWithMask);
+    for (const QString &ipWithMask : ips) {
+        const QString ip = NetworkUtilities::ipAddressFromIpWithSubnet(ipWithMask);
 
-        if (!NetworkUtilities::checkIPv4Format(ip)) {
+        if (!NetworkUtilities::checkIPv4Format(ip) || !parseIpv4Address(ip, ipfrow.dwForwardDest)) {
             qCritical().noquote() << "Critical, trying to add invalid route, ip: " << ip;
             continue;
         }
 
-        QString mask = NetworkUtilities::netMaskFromIpWithSubnet(ipWithMask);
-
-        // address
-        ipfrow.dwForwardDest = inet_addr(ip.toStdString().c_str());
-
-        // mask
-        in_addr maskAddr;
-        inet_pton(AF_INET, mask.toStdString().c_str(), &maskAddr);
-        ipfrow.dwForwardMask = maskAddr.S_un.S_addr;
+        const QString mask = NetworkUtilities::netMaskFromIpWithSubnet(ipWithMask);
+        if (!parseIpv4Address(mask, ipfrow.dwForwardMask)) {
+            qCritical().noquote() << "Critical, trying to add invalid route mask: " << mask;
+            continue;
+        }
 
         dwStatus = CreateIpForwardEntry(&ipfrow);
-        if (dwStatus == NO_ERROR){
+        if (dwStatus == NO_ERROR) {
             m_ipForwardRows.insert(ip, ipfrow);
             success_count++;
-        }
-        else if (dwStatus == ERROR_OBJECT_ALREADY_EXISTS) {
+        } else if (dwStatus == ERROR_OBJECT_ALREADY_EXISTS) {
             m_ipForwardRows.insert(ip, ipfrow);
             success_count++;
             qDebug() << "Router::routeAdd: warning, route already exist:" << ip << gw;
-        }
-        else {
+        } else {
             qDebug() << "Router::routeAdd: failed CreateIpForwardEntry(), Error:" << ip << gw << dwStatus;
         }
     }
-
-    // Free resources
-    if (pIpForwardTable)
-        free(pIpForwardTable);
 
     qDebug() << "Router::routeAddList finished, success: " << success_count << "/" << ips.size();
 
@@ -155,44 +151,16 @@ bool RouterWin::clearSavedRoutes()
 
     qDebug() << "RouterWin::clearSavedRoutes forward rows size:" << m_ipForwardRows.size();
 
-    // Declare and initialize variables
-    PMIB_IPFORWARDTABLE pIpForwardTable = NULL;
-    DWORD dwSize = 0;
-    BOOL bOrder = FALSE;
-    DWORD dwStatus = 0;
-
-    // Find out how big our buffer needs to be.
-    dwStatus = GetIpForwardTable(pIpForwardTable, &dwSize, bOrder);
-    if (dwStatus == ERROR_INSUFFICIENT_BUFFER) {
-        // Allocate the memory for the table
-        if (!(pIpForwardTable = (PMIB_IPFORWARDTABLE) malloc(dwSize))) {
-            qDebug() << "Router::clearSavedRoutes : Malloc failed. Out of memory";
-            return false;
-        }
-        // Now get the table.
-        dwStatus = GetIpForwardTable(pIpForwardTable, &dwSize, bOrder);
-    }
-
-    if (dwStatus != ERROR_SUCCESS) {
-        qDebug() << "Router::clearSavedRoutes : getIpForwardTable failed";
-        if (pIpForwardTable)
-            free(pIpForwardTable);
-
-        return false;
-    }
-
     int removed_count = 0;
     for (auto i = m_ipForwardRows.begin(); i != m_ipForwardRows.end(); ++i) {
-        dwStatus = DeleteIpForwardEntry(&i.value());
+        DWORD dwStatus = DeleteIpForwardEntry(&i.value());
 
         if (dwStatus != ERROR_SUCCESS) {
             qDebug() << "Router::clearSavedRoutes : Could not delete old row" << i.key();
+        } else {
+            removed_count++;
         }
-        else  removed_count++;
     }
-
-    if (pIpForwardTable)
-        free(pIpForwardTable);
 
     qDebug() << "Router::clearSavedRoutes : removed routes:" << removed_count << "of" << m_ipForwardRows.size();
     m_ipForwardRows.clear();
@@ -204,72 +172,68 @@ bool RouterWin::clearSavedRoutes()
 
 int RouterWin::routeDeleteList(const QString &gw, const QStringList &ips)
 {
-//    qDebug().noquote() << QString("ROUTE DELETE List: IPs size:%1, GW: %2")
-//                          .arg(ips.size())
-//                          .arg(gw);
-
-//    qDebug().noquote() << QString("ROUTE DELETE List: IPs:\n%1")
-//                          .arg(ips.join("\n"));
+    ULONG gw_addr = 0;
+    if (!parseIpv4Address(gw, gw_addr)) {
+        return 0;
+    }
 
     PMIB_IPFORWARDTABLE pIpForwardTable = NULL;
     DWORD dwSize = 0;
     BOOL bOrder = FALSE;
-    DWORD dwStatus = 0;
-    ULONG gw_addr = inet_addr(gw.toStdString().c_str());
-
-    // Find out how big our buffer needs to be.
-    dwStatus = GetIpForwardTable(pIpForwardTable, &dwSize, bOrder);
+    DWORD dwStatus = GetIpForwardTable(pIpForwardTable, &dwSize, bOrder);
     if (dwStatus == ERROR_INSUFFICIENT_BUFFER) {
-        // Allocate the memory for the table
         if (!(pIpForwardTable = (PMIB_IPFORWARDTABLE) malloc(dwSize))) {
             qDebug() << "Malloc failed. Out of memory.";
             return 0;
         }
-        // Now get the table.
         dwStatus = GetIpForwardTable(pIpForwardTable, &dwSize, bOrder);
     }
 
-    if (dwStatus != ERROR_SUCCESS) {
-        qDebug() << "getIpForwardTable failed.";
-        if (pIpForwardTable)
+    auto _guardTable = qScopeGuard([pIpForwardTable]() {
+        if (pIpForwardTable) {
             free(pIpForwardTable);
+        }
+    });
+
+    if (dwStatus != ERROR_SUCCESS || !pIpForwardTable) {
+        qDebug() << "getIpForwardTable failed.";
         return 0;
     }
 
     int success_count = 0;
 
-    QMap<ULONG, QPair<QString,ULONG>> ipMap;
-    for (int i = 0; i < ips.size(); ++i) {
-        QString ipMask = ips.at(i);
+    QHash<QPair<ULONG, ULONG>, QString> ipMap;
+    ipMap.reserve(ips.size());
+    for (const QString &ipMask : ips) {
         if (ipMask.isEmpty()) continue;
-        QString ip = NetworkUtilities::ipAddressFromIpWithSubnet(ipMask);
-        QString mask = NetworkUtilities::netMaskFromIpWithSubnet(ipMask);
-
+        const QString ip = NetworkUtilities::ipAddressFromIpWithSubnet(ipMask);
+        const QString mask = NetworkUtilities::netMaskFromIpWithSubnet(ipMask);
         if (ip.isEmpty()) continue;
 
-        in_addr maskAddr;
-        inet_pton(AF_INET, mask.toStdString().c_str(), &maskAddr);
+        ULONG destAddr = 0;
+        ULONG maskAddr = 0;
+        if (!parseIpv4Address(ip, destAddr) || !parseIpv4Address(mask, maskAddr)) {
+            continue;
+        }
 
-        ipMap.insert(inet_addr(ip.toStdString().c_str()), qMakePair(ipMask, maskAddr.S_un.S_addr));
+        ipMap.insert(qMakePair(destAddr, maskAddr), ip);
     }
 
-    for (int i = 0; i < (int) pIpForwardTable->dwNumEntries; i++) {
-        MIB_IPFORWARDROW ipfrow = pIpForwardTable->table[i];
+    for (DWORD i = 0; i < pIpForwardTable->dwNumEntries; ++i) {
+        MIB_IPFORWARDROW &ipfrow = pIpForwardTable->table[i];
+        if (ipfrow.dwForwardNextHop != gw_addr) {
+            continue;
+        }
 
-        if(ipMap.contains(ipfrow.dwForwardDest) &&
-                ipMap.value(ipfrow.dwForwardDest).second == ipfrow.dwForwardMask &&
-                ipfrow.dwForwardNextHop == gw_addr) {
-            dwStatus = DeleteIpForwardEntry(&pIpForwardTable->table[i]);
+        const auto it = ipMap.constFind(qMakePair(ipfrow.dwForwardDest, ipfrow.dwForwardMask));
+        if (it != ipMap.constEnd()) {
+            dwStatus = DeleteIpForwardEntry(&ipfrow);
             if (dwStatus == ERROR_SUCCESS) {
-                m_ipForwardRows.remove(ipMap.value(ipfrow.dwForwardDest).first);
+                m_ipForwardRows.remove(it.value());
                 success_count++;
             }
         }
     }
-
-    // Free resources
-    if (pIpForwardTable)
-        free(pIpForwardTable);
 
     qDebug() << "Router::routeDeleteList finished, success: " << success_count << "/" << ips.size();
 
@@ -278,14 +242,14 @@ int RouterWin::routeDeleteList(const QString &gw, const QStringList &ips)
 
 bool RouterWin::flushDns()
 {
-    QProcess p;
-    p.setProcessChannelMode(QProcess::MergedChannels);
-    QString command = QString("ipconfig /flushdns");
+    if (auto fn = resolveDnsFlushFn()) {
+        if (fn()) {
+            return true;
+        }
+    }
 
-    p.start(command);
-    p.waitForFinished();
+    QProcess::execute(QStringLiteral("ipconfig"), { QStringLiteral("/flushdns") });
     return true;
-    //qDebug().noquote() << "OUTPUT ipconfig /flushdns: " + p.readAll();
 }
 
 void RouterWin::resetIpStack()
@@ -401,15 +365,23 @@ void RouterWin::suspendWcmSvc(bool suspend)
 
 DWORD RouterWin::GetServicePid(LPCWSTR serviceName)
 {
-    const auto hScm = OpenSCManagerW(nullptr, nullptr, NULL);
+    const auto hScm = OpenSCManagerW(nullptr, nullptr, 0);
+    if (!hScm) {
+        return 0;
+    }
+    auto _guardScm = qScopeGuard([hScm]() { CloseServiceHandle(hScm); });
+
     const auto hSc = OpenServiceW(hScm, serviceName, SERVICE_QUERY_STATUS);
+    if (!hSc) {
+        return 0;
+    }
+    auto _guardSc = qScopeGuard([hSc]() { CloseServiceHandle(hSc); });
 
     SERVICE_STATUS_PROCESS ssp = {};
     DWORD bytesNeeded = 0;
-    QueryServiceStatusEx(hSc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &bytesNeeded);
-
-    CloseServiceHandle(hSc);
-    CloseServiceHandle(hScm);
+    if (!QueryServiceStatusEx(hSc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &bytesNeeded)) {
+        return 0;
+    }
 
     return ssp.dwProcessId;
 }
@@ -471,6 +443,7 @@ BOOL RouterWin::EnableDebugPrivilege(VOID)
 
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &hToken))
     return FALSE;
+  auto _guardToken = qScopeGuard([hToken]() { CloseHandle(hToken); });
 
   if (!LookupPrivilegeValueW(NULL, SE_DEBUG_NAME, &priv.Privileges[0].Luid))
     return FALSE;
@@ -564,6 +537,9 @@ bool RouterWin::StartRoutingIpv6()
         [](bool &result, bool success) {
             result = result && success;
         }, true);
+
+        res.waitForFinished();
+        return res.result();
     }
 
     return false;

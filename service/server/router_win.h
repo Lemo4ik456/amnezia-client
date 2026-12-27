@@ -65,7 +65,7 @@ private:
     QNetworkInterface findLoopbackIface();
 
 private:
-    RouterWin() {m_dnsUtil = new DnsUtilsWindows(this);}
+    RouterWin();
     QMultiMap<QString, MIB_IPFORWARDROW> m_ipForwardRows;
     bool m_suspended = false;
     DnsUtilsWindows *m_dnsUtil; 
